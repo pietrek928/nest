@@ -13,10 +13,12 @@ from nest_graph.config import (
 from nest_graph.geometry import Geometry
 from nest_graph.utils import transform_poly
 from scripts.nesting_evaluator import NestingPipelineEvaluator, _angle_allowed
+from nest_graph.shapes_catalog import demo_case_from_flags
 from scripts.nesting_fixtures import (
     CaseSpec,
     build_nest_case,
     get_all_cases,
+    make_cli_rect_tri_strip_12x12,
     make_demo_triangle_corner_cluster,
     make_donut_parts_pack,
     make_grain_locked_strips,
@@ -170,6 +172,33 @@ def test_resolve_cases_by_family_and_tag():
     mid = resolve_cases(tags=["mid_pack"])
     assert mid
     assert all("mid_pack" in c.tags for c in mid)
+    cli = resolve_cases(tags=["cli_hard"])
+    assert len(cli) == 1
+    assert cli[0].name == "cli_rect_tri_strip_12x12"
+
+
+def test_cli_rect_tri_strip_12x12_matches_demo_flags():
+    """Fixture SoT must match CLI ``--board rect:12x12 --parts rect:1,tri:1,strip:1``."""
+    case = make_cli_rect_tri_strip_12x12()
+    demo = demo_case_from_flags(board="rect:12x12", parts="rect:1,tri:1,strip:1")
+    assert case.iters == 20
+    assert "cli_hard" in case.tags
+    assert case.board.bounds == demo.board.bounds
+    assert abs(float(case.board.area) - float(demo.board.area)) < 1e-9
+    assert case.group_counts == demo.group_counts
+    assert case.group_counts == (48, 80, 55)
+    assert len(case.groups) == len(demo.groups) == 3
+    for (c_poly, c_gid), (d_poly, d_gid) in zip(case.groups, demo.groups, strict=True):
+        assert c_gid == d_gid
+        assert abs(float(c_poly.area) - float(d_poly.area)) < 1e-9
+    # Continuous rotations (CLI default) — no forced angle grid.
+    assert not any(case.group_allowed_angles) or all(
+        a is None for a in case.group_allowed_angles
+    )
+    # Board clearance SoT: diagonal × 0.002 (same as BuildGraphConfig).
+    minx, miny, maxx, maxy = case.board.bounds
+    diag = math.hypot(maxx - minx, maxy - miny)
+    assert abs(diag * 0.002 - 12.0 * math.sqrt(2.0) * 0.002) < 1e-9
 
 
 def test_mid_pack_void_fill_smoke():

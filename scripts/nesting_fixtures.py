@@ -13,6 +13,7 @@ from nest_graph.shapes_catalog import (
     build_board as _build_board,
     build_holes as _build_holes,
     counts_for_demand as _counts_for_demand,
+    demo_case_from_flags,
     make_c_shape as _make_c_shape,
     make_cross as _make_cross,
     make_donut_part as _make_donut_part,
@@ -1021,6 +1022,33 @@ def make_grain_locked_strips(
     )
 
 
+def make_cli_rect_tri_strip_12x12() -> NestCase:
+    """Hard gate case matching CLI ``--board rect:12x12 --parts rect:1,tri:1,strip:1``.
+
+    Built from ``demo_case_from_flags`` so fixture and ad-hoc build_graph share one SoT.
+    Floors are filled from the L0 open early snapshot (do not invent).
+    """
+    demo = demo_case_from_flags(
+        board="rect:12x12",
+        parts="rect:1,tri:1,strip:1",
+    )
+    return NestCase(
+        name="cli_rect_tri_strip_12x12",
+        board=demo.board,
+        board_holes=tuple(demo.board_holes or ()),
+        groups=tuple(demo.groups),
+        group_counts=tuple(demo.group_counts),
+        seed_placements=(),
+        iters=20,
+        tags=frozenset(["cli_hard"]),
+        # L0 open early seeds 0/1/2: area 0.655/0.670/0.675 parts 131/135/136
+        # (med 0.670 / 135). Floors = open min.
+        floors=NestFloors(parts_final=131, area_coverage=0.655),
+        group_allowed_angles=tuple(demo.group_allowed_angles or ()),
+        family="cli_hard",
+    )
+
+
 def get_all_cases() -> list[NestCase]:
     """Return the standard suite of benchmark cases."""
     return [
@@ -1049,6 +1077,7 @@ def get_all_cases() -> list[NestCase]:
         make_organic_board_pack(),
         make_needle_stress(),
         make_grain_locked_strips(),
+        make_cli_rect_tri_strip_12x12(),
     ]
 
 

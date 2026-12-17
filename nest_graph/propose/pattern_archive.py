@@ -5,6 +5,7 @@ Same-iter live extract still uses ``extract_cluster_patterns`` →
 goes only through MotifBase (pairs). N-way clusters are never archived.
 """
 
+import math
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -18,6 +19,7 @@ from nest_graph.propose.motif_keys import (
     pose_in_motif_keys,
     resolve_motif_keys,
 )
+from nest_graph.propose.transform_batch import allowed_for_gid, project_row_key
 from nest_graph.utils import compose_transforms, invert_transform
 
 # Q278: leader world anchor at upsert time (MotifRecord has relative only).
@@ -205,32 +207,72 @@ def motif_to_cluster_patterns(motif_base: Any, action: Any) -> list[ClusterPatte
     return [record_to_cluster_pattern(motif_base.at(mid), motif_id=mid)]
 
 
+def _follower_key_fallback(
+    world: tuple[float, float, float],
+    gid: int,
+    key_map: Mapping[tuple[int, tuple[float, float, float]], Any],
+    angles: Sequence | None,
+) -> tuple[float, float, float] | None:
+    """Letter C: raw-key miss → mod-2π wrap, then N2 grain project.
+
+    Compose can yield θ=2π while the graph stores θ=0 after snap. Grain may be
+    absent on cheap-pack inject copies — wrap alone still recovers that case.
+    """
+    th = float(world[2]) % (2.0 * math.pi)
+    wrapped = (float(world[0]), float(world[1]), th)
+    key_w = transform_row_key(wrapped)
+    if (gid, key_w) in key_map:
+        return key_w
+    if not angles:
+        return None
+    allowed = allowed_for_gid(angles, gid)
+    if not allowed:
+        return None
+    proj = project_row_key(world, allowed)
+    if (gid, proj) in key_map:
+        return proj
+    return None
+
+
 def _cohort_member_keys_for_leader(
     members: Sequence,
     world_a: tuple[float, float, float],
     key_map: Mapping[tuple[int, tuple[float, float, float]], Any],
     *,
     require_all: bool = False,
+    group_allowed_angles: Sequence | None = None,
 ) -> list[tuple[int, tuple[float, float, float]]]:
     """Q387: stamp every in-graph member under a leader pose (full cohort).
 
     When ``require_all`` is True (clique hit), return [] if any follower is
     missing from ``key_map`` (or the leader pose itself is absent).
+    Letter C: on raw-key miss, retry mod-2π wrap then ``project_row_key``
+    with N2 grain (same as incumbent-map fallback).
     """
     key_a = transform_row_key(world_a)
     gid_a = int(members[0][0])
+    angles = group_allowed_angles
+    if (gid_a, key_a) not in key_map:
+        fb_a = _follower_key_fallback(world_a, gid_a, key_map, angles)
+        if fb_a is not None:
+            key_a = fb_a
     if require_all and (gid_a, key_a) not in key_map:
         return []
     out: list[tuple[int, tuple[float, float, float]]] = [(gid_a, key_a)]
     for gid_m, t_m in members[1:]:
         rel = (float(t_m[0]), float(t_m[1]), float(t_m[2]))
         world_m = compose_transforms(world_a, rel)
+        gid_i = int(gid_m)
         key_m = transform_row_key(world_m)
-        if (int(gid_m), key_m) not in key_map:
+        if (gid_i, key_m) not in key_map:
+            fb = _follower_key_fallback(world_m, gid_i, key_map, angles)
+            if fb is not None:
+                key_m = fb
+        if (gid_i, key_m) not in key_map:
             if require_all:
                 return []
             continue
-        out.append((int(gid_m), key_m))
+        out.append((gid_i, key_m))
     return out
 
 
@@ -239,6 +281,8 @@ def _pattern_full_clique_hit(
     group_id: Sequence[int],
     transform: Sequence,
     key_map: dict,
+    *,
+    group_allowed_angles: Sequence | None = None,
 ) -> bool:
     """True when all pattern members match world poses on the graph."""
     members = tuple(getattr(pat, "members", ()) or ())
@@ -250,7 +294,11 @@ def _pattern_full_clique_hit(
             continue
         world_a = (float(t[0]), float(t[1]), float(t[2]))
         keys = _cohort_member_keys_for_leader(
-            members, world_a, key_map, require_all=True,
+            members,
+            world_a,
+            key_map,
+            require_all=True,
+            group_allowed_angles=group_allowed_angles,
         )
         if len(keys) >= 2:
             return True
@@ -261,6 +309,8 @@ def _ref_transform_pair_cohort(
     pat: Any,
     idx: int,
     key_map: Mapping[tuple[int, tuple[float, float, float]], Any],
+    *,
+    group_allowed_angles: Sequence | None = None,
 ) -> dict | None:
     """Q340/Q387: ref_transform cohort with full in-graph member_keys."""
     members = tuple(getattr(pat, "members", ()) or ())
@@ -271,7 +321,12 @@ def _ref_transform_pair_cohort(
         return None
     rt = np.asarray(rt_raw, dtype=np.float64).reshape(3)
     world_a = (float(rt[0]), float(rt[1]), float(rt[2]))
-    member_keys = _cohort_member_keys_for_leader(members, world_a, key_map)
+    member_keys = _cohort_member_keys_for_leader(
+        members,
+        world_a,
+        key_map,
+        group_allowed_angles=group_allowed_angles,
+    )
     if len(member_keys) < 2:
         return None
     mid = int(getattr(pat, "motif_id", -1))
@@ -290,6 +345,8 @@ def motif_graph_hits(
     group_id: Sequence[int],
     transform: Sequence,
     telem: dict | None = None,
+    *,
+    group_allowed_angles: Sequence | None = None,
 ) -> tuple[dict[int, set[tuple[float, float, float]]], list[dict], int]:
     """Match Motif-local ClusterPatterns onto graph world poses (cheap inject).
 
@@ -297,6 +354,11 @@ def motif_graph_hits(
     boost already consume those propose_stats fields.
     """
     key_map = pose_key_to_verts(group_id, transform)
+    angles = group_allowed_angles
+    if angles is None and telem is not None:
+        raw_ang = telem.get("group_allowed_angles")
+        if isinstance(raw_ang, (list, tuple)):
+            angles = raw_ang
     motif_keys: dict[int, set[tuple[float, float, float]]] = {}
     cohorts: list[dict] = []
     cohort_sigs: set[tuple[int, tuple[float, float, float]]] = set()
@@ -310,24 +372,40 @@ def motif_graph_hits(
         if len(members) < 2:
             continue
         clique_pairs_n += len(members) - 1
-        if _pattern_full_clique_hit(pat, group_id, transform, key_map):
+        if _pattern_full_clique_hit(
+            pat,
+            group_id,
+            transform,
+            key_map,
+            group_allowed_angles=angles,
+        ):
             clique_full_hits += 1
         mid = int(getattr(pat, "motif_id", -1))
         if mid < 0:
             mid = int(idx)
         gid_a, _t_a = members[0]
+        # Scan every gid_a graph pose for cohort inject hits. Do NOT count
+        # leader_hit/follower_miss here — almost all verts are decoys, which
+        # pins f_miss at 50% even when wrap/project recovers real mates.
         for i, (gid, t) in enumerate(zip(group_id, transform, strict=False)):
             if int(gid) != int(gid_a):
                 continue
             world_a = (float(t[0]), float(t[1]), float(t[2]))
             key_a = transform_row_key(world_a)
-            leader_in = (int(gid_a), key_a) in key_map
-            if leader_in:
-                leader_hit_n += 1
-            member_keys = _cohort_member_keys_for_leader(members, world_a, key_map)
+            gid_ai = int(gid_a)
+            if (gid_ai, key_a) not in key_map:
+                fb_lead = _follower_key_fallback(world_a, gid_ai, key_map, angles)
+                if fb_lead is not None:
+                    key_a = fb_lead
+            if (gid_ai, key_a) not in key_map:
+                continue
+            member_keys = _cohort_member_keys_for_leader(
+                members,
+                world_a,
+                key_map,
+                group_allowed_angles=angles,
+            )
             if len(member_keys) < 2:
-                if leader_in:
-                    follower_miss_n += 1
                 continue
             for gid_m, key_m in member_keys:
                 motif_keys.setdefault(int(gid_m), set()).add(key_m)
@@ -356,7 +434,36 @@ def motif_graph_hits(
             })
             cohort_sigs.add((mid, key_a))
             n_hits += 1
-        ref_cohort = _ref_transform_pair_cohort(pat, idx, key_map)
+        # Letter C telem: only the MotifBase ref_transform anchor (incumbent
+        # packed leader), same project_row_key path as selection_compose.
+        rt_raw = getattr(pat, "ref_transform", None)
+        if rt_raw is not None:
+            world_ref = (
+                float(rt_raw[0]),
+                float(rt_raw[1]),
+                float(rt_raw[2]),
+            )
+            gid_ai = int(gid_a)
+            key_ref = transform_row_key(world_ref)
+            if (gid_ai, key_ref) not in key_map:
+                fb_ref = _follower_key_fallback(
+                    world_ref, gid_ai, key_map, angles,
+                )
+                if fb_ref is not None:
+                    key_ref = fb_ref
+            if (gid_ai, key_ref) in key_map:
+                leader_hit_n += 1
+                ref_keys = _cohort_member_keys_for_leader(
+                    members,
+                    world_ref,
+                    key_map,
+                    group_allowed_angles=angles,
+                )
+                if len(ref_keys) < 2:
+                    follower_miss_n += 1
+        ref_cohort = _ref_transform_pair_cohort(
+            pat, idx, key_map, group_allowed_angles=angles,
+        )
         if ref_cohort is not None:
             sig = (
                 int(ref_cohort["motif_id"]),
@@ -443,8 +550,15 @@ def inject_cohorts_from_patterns(
     if not patterns:
         return 0
     sink = telem if telem is not None else propose_stats
+    angles = propose_stats.get("group_allowed_angles")
+    if not isinstance(angles, (list, tuple)):
+        angles = None
     keys, cohorts, n = motif_graph_hits(
-        patterns, group_id, transform, telem=sink,
+        patterns,
+        group_id,
+        transform,
+        telem=sink,
+        group_allowed_angles=angles,
     )
     merge_motif_hits(propose_stats, keys, cohorts)
     n_i = int(n)

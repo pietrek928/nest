@@ -546,11 +546,23 @@ def build_transform_batch(
     scale = sc.transform_scale
     propose_by_group: dict[int, np.ndarray] = {}
     border_pin_by_group: dict[int, np.ndarray] = {}
-    # N2: fill empty grain from sheet+part boundary angles (one gate).
+    # N2/A': empty grain = absolute axes then part×obstacle flush (emit==snap).
+    packed_obs: list = []
+    if nest_state is not None and nest_state.selected_indices:
+        polys = nest_state.polys
+        for i in nest_state.selected_indices:
+            ii = int(i)
+            if ii < 0 or ii >= len(polys):
+                continue
+            p = polys[ii]
+            if p is None or getattr(p, "is_empty", True):
+                continue
+            packed_obs.append(p)
     group_allowed_angles = resolve_group_allowed_angles(
         board if isinstance(board, Polygon) else None,
         parts or (),
         group_allowed_angles,
+        obstacles=packed_obs or None,
     )
     if propose_stats_out is not None:
         propose_stats_out["group_allowed_angles_n"] = int(

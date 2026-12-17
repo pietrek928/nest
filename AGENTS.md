@@ -15,20 +15,28 @@ cmake --build build --target geometry graph
 # Python tests
 uv run pytest tests/ -q
 
+# Primary hard gate (cli_hard): 12×12 rect/tri/strip ×20 — matches ad-hoc:
+#   uv pip install -e . && OMP_NUM_THREADS=1 uv run python -m nest_graph.build_graph \
+#     --board rect:12x12 --parts rect:1,tri:1,strip:1 --iters 20
 # Early dual (cold start). Prefer multiple seeds when gating letters (noise):
 #   --seeds 0 1 2
 OMP_NUM_THREADS=1 uv run python scripts/benchmark_pipeline.py \
-  --tags <case> --seeds 0 --propose shipped --gate
+  --tags cli_hard --seeds 0 1 2 --propose shipped --gate
+# Other tags (e.g. void_fill) remain regression-only when a letter touches void_seek.
 
-# Late dual (continue from frozen NestState ckpt — after Dckpt / densify letters).
+# Late dual (continue from frozen NestState ckpt of THIS fixture).
 # Same-code late Δ spans a noise band; gate on median/min of N repeats, not one run.
+# Do not reuse void_fill_seed0_iter20.npz for cli_hard.
 OMP_NUM_THREADS=1 uv run python -m nest_graph.build_graph \
-  --resume-checkpoint artifacts/checkpoints/void_fill_seed0_iter20.npz \
+  --board rect:12x12 --parts rect:1,tri:1,strip:1 \
+  --resume-checkpoint artifacts/checkpoints/cli_hard_seed0_iter10.npz \
   --extra-iters 8
 # Freeze once (rebuild only if fixture/seed changes):
-# NEST_BUILD_GRAPH_ITERS=20 NEST_CHECKPOINT_ITER=20 NEST_SEED=0 \
-#   uv run python -m nest_graph.build_graph --checkpoint-iter 20 \
-#   --checkpoint-path artifacts/checkpoints/void_fill_seed0_iter20.npz
+# NEST_BUILD_GRAPH_ITERS=10 NEST_CHECKPOINT_ITER=10 NEST_SEED=0 \
+#   uv run python -m nest_graph.build_graph --board rect:12x12 --parts rect:1,tri:1,strip:1 \
+#   --checkpoint-iter 10 --checkpoint-path artifacts/checkpoints/cli_hard_seed0_iter10.npz
+# Legacy void_fill late (regression):
+#   --resume-checkpoint artifacts/checkpoints/void_fill_seed0_iter20.npz --extra-iters 8
 
 # Densify decision matrix (Phase A; needs: uv sync --extra tune)
 # uv run python scripts/tune/tune_factor_sweep.py --jsonl artifacts/tune/decision_matrix.jsonl

@@ -1,0 +1,17 @@
+# Parked after A'+C (plan letter D)
+# Telem predicates from C3 seed0 (and dual) — do not unpark until these fire.
+
+Still true after C:
+- part_hole=0/0/0
+- densify=void_yield_drop (not None; still not hole-open arm)
+- largest_slot_area seed0=61.275 (≥58), seed1=46.35, seed2=73.092
+- side_pack=0/0 (sterile rim emit not the 512/0 mode this run)
+- ray=0/0 @ peak_ray=4096
+- free_space_cloud=0
+- bottleneck often graph_to_nest (seed0/2) or props_empty (seed1 label)
+
+Park until Neon/Opus telem predicates fire:
+- Hole-open / densify re-arm: only if still props_empty + part_hole=0 + densify=None + largest_slot≥58
+- Sterile side_pack 512/0: validate rim_sat first; ~2% wall
+- Ray / free_space_cloud / corner gravity / phantom demote: parked
+- Flush-into-override: parked (late Δ collapse vs HEAD)

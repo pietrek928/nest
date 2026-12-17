@@ -1,0 +1,4 @@
+# Letter B early vs A lock open
+A lock: med=0.685 min=0.660 parts 137/135
+B: 0.712/0.674/0.686 med=0.686 min=0.674 parts 144/137/139 PASS
+late so far: +0.0592 +0.0628 (≥ A +0.0531)

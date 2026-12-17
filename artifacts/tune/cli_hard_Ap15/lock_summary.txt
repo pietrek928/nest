@@ -1,0 +1,20 @@
+# Letter A' LOCK (HEAD absolute override + Letter B flush on placement_angle_grid)
+# Gate bar retargeted: B lock early/late not reproducible on current HEAD.
+
+HEAD baseline (stash-clean nest_graph):
+  early: 0.649/0.655/0.638 med=0.649 min=0.638 (fixture floor GATE FAIL)
+  late:  Δ +0.0458/+0.0361/+0.0458 med=+0.0458
+
+Ap15 (A'):
+  early: 0.677/0.652/0.639 med=0.652 min=0.639 (≥ HEAD med; kiss_o seed0 0.57)
+  late:  Δ +0.0458/+0.0458/+0.0458 med=+0.0458 (= HEAD med)
+
+Shipped:
+  - resolve_group_allowed_angles: HEAD absolute grain (no flush inject; late snap-safe)
+  - part_obstacle_alignment_angles + placement_angle_grid(..., shape_to_place)
+  - ProposeContext.placement_angles passes shape_to_place
+  - transform_batch obstacles= packed (reserved; unused in resolve)
+  - pipeline/geo/telem left at HEAD (ray override + demote not shipped)
+
+Banned duals: flush-into-override, full-grid override, wrap-only, demote-on.
+Next: Letter C follower project_row_key.

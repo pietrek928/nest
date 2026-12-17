@@ -87,6 +87,7 @@ class ProposeContext:
             self.sheet,
             self.base_shape,
             self.propose_cfg.placement_num_angles,
+            shape_to_place=self.shape_to_place,
         )
 
     @property

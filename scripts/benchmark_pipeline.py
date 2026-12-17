@@ -704,6 +704,8 @@ def main() -> None:
                             f"base_j={leak.get('motif_join_from_base', 0)} "
                             f"densify_xy={leak.get('densify_xy_in', 0)}/"
                             f"{leak.get('void_yield_tag', '-')} "
+                            f"drop_kc={leak.get('densify_drop_kept', 0)}/"
+                            f"{leak.get('densify_drop_cut', 0)} "
                             f"compose_sz={leak.get('motif_compose_accepted_size', 0)} "
                             f"place_coh={leak.get('place_cohort_ready', 0)}/"
                             f"{leak.get('place_cohort_specs_n', 0)}/"

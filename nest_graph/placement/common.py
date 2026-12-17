@@ -488,12 +488,17 @@ def resolve_group_allowed_angles(
     existing: Sequence[tuple[float, ...] | None] | None = None,
     *,
     max_angles: int = 12,
+    obstacles: Sequence[BaseGeometry] | None = None,
 ) -> tuple[tuple[float, ...] | None, ...]:
-    """Fill ``group_allowed_angles`` from boundary edges when grain is empty (N2).
+    """Fill ``group_allowed_angles`` when grain is empty (N2 / A').
 
-    Existing non-empty grain is kept. Empty / all-None grain gets sheet+part
-    ``_boundary_alignment_angles`` (one gate — does not re-extend angle_grid).
+    Existing non-empty grain is kept. Empty grain: HEAD absolute
+    ``_boundary_alignment_angles`` (raw, no wrap) so checkpoint incumbents
+    keep ±π/2 companions under ``project_angles_to_allowed``. Letter B
+    hyp-flush lives on ``placement_angle_grid`` — duals showed injecting it
+    into this override collapses late Δ.
     """
+    del obstacles  # packed reserved; flush not injected into override
     n = len(parts) if parts is not None else 0
     if n <= 0:
         return ()
@@ -509,39 +514,150 @@ def resolve_group_allowed_angles(
         sheet_angles = _boundary_alignment_angles(sheet)
 
     out: list[tuple[float, ...] | None] = []
+    cap = max(int(max_angles), 1)
     for i in range(n):
         part = parts[i]
         poly = part[0] if isinstance(part, tuple) else part
         merged: list[float] = []
-        seen: set[float] = set()
+        seen_raw: set[float] = set()
         extras: list[float] = list(sheet_angles)
         if isinstance(poly, Polygon) and not poly.is_empty:
             extras.extend(_boundary_alignment_angles(poly))
         for ang in extras:
             key = round(float(ang), 3)
-            if key in seen:
+            if key in seen_raw:
                 continue
-            seen.add(key)
+            seen_raw.add(key)
             merged.append(float(ang))
-            if len(merged) >= max(int(max_angles), 1):
+            if len(merged) >= cap:
                 break
+        # Hyp-flush stays on placement_angle_grid (Letter B); see docstring.
         out.append(tuple(merged) if merged else None)
     return tuple(out)
+
+
+def part_obstacle_alignment_angles(
+    shape_to_place: Polygon,
+    obstacles: Sequence[BaseGeometry],
+    *,
+    ref_xy: tuple[float, float] | None = None,
+    max_angles: int = 24,
+) -> list[float]:
+    """θ that flush a moving-part edge to an obstacle edge (Letter B).
+
+    ``θ = obstacle_edge − part_edge`` and ``+ π`` so a triangle hypotenuse can
+    sit on an axis-aligned neighbor. Obstacles nearer ``ref_xy`` are preferred;
+    existing cap still applied by the caller via ``placement_angle_grid``.
+    """
+    if (
+        shape_to_place is None
+        or getattr(shape_to_place, "is_empty", True)
+        or not isinstance(shape_to_place, Polygon)
+    ):
+        return []
+    part_edges = _boundary_alignment_angles(shape_to_place)
+    # Only true edge headings (skip ±π/2 companions) for relative flush.
+    part_heads: list[float] = []
+    seen_p: set[float] = set()
+    coords = list(shape_to_place.exterior.coords)
+    for i in range(len(coords) - 1):
+        dx = coords[i + 1][0] - coords[i][0]
+        dy = coords[i + 1][1] - coords[i][1]
+        if abs(dx) + abs(dy) < 1e-9:
+            continue
+        h = float(math.atan2(dy, dx))
+        key = round(h, 3)
+        if key in seen_p:
+            continue
+        seen_p.add(key)
+        part_heads.append(h)
+    if not part_heads:
+        part_heads = list(part_edges[: max(len(part_edges), 1)])
+
+    scored: list[tuple[float, BaseGeometry]] = []
+    rx, ry = (None, None) if ref_xy is None else (float(ref_xy[0]), float(ref_xy[1]))
+    for obs in obstacles:
+        if obs is None or getattr(obs, "is_empty", True):
+            continue
+        if not isinstance(obs, Polygon):
+            continue
+        if rx is None:
+            dist = 0.0
+        else:
+            c = obs.centroid
+            dist = float(math.hypot(float(c.x) - rx, float(c.y) - ry))
+        scored.append((dist, obs))
+    scored.sort(key=lambda t: t[0])
+
+    out: list[float] = []
+    seen: set[float] = set()
+    for _dist, obs in scored:
+        obs_heads: list[float] = []
+        ocoords = list(obs.exterior.coords)
+        for i in range(len(ocoords) - 1):
+            dx = ocoords[i + 1][0] - ocoords[i][0]
+            dy = ocoords[i + 1][1] - ocoords[i][1]
+            if abs(dx) + abs(dy) < 1e-9:
+                continue
+            obs_heads.append(float(math.atan2(dy, dx)))
+        for o_edge in obs_heads:
+            for p_edge in part_heads:
+                for flip in (0.0, math.pi):
+                    ang = float(o_edge - p_edge + flip)
+                    # Wrap to (-π, π] then to [0, 2π).
+                    ang = (ang + math.pi) % (2.0 * math.pi) - math.pi
+                    if ang < 0.0:
+                        ang += 2.0 * math.pi
+                    key = round(ang, 3)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append(ang)
+                    if len(out) >= max(int(max_angles), 1):
+                        return out
+    return out
 
 
 def placement_angle_grid(
     sheet: Polygon,
     base_shape: BaseGeometry | None,
     num_angles: int,
+    shape_to_place: Polygon | None = None,
 ) -> np.ndarray:
-    """Uniform grid plus board/obstacle edge-alignment angles."""
+    """Uniform grid plus board/obstacle/part×obstacle edge-alignment angles."""
     grid = list(np.linspace(0, 2 * np.pi, num_angles, endpoint=False))
     extra: list[float] = []
     if isinstance(sheet, Polygon):
         extra.extend(_boundary_alignment_angles(sheet))
+    obs_list: list[BaseGeometry] = []
     if base_shape is not None and not base_shape.is_empty:
-        for part in obstacle_parts(base_shape):
-            extra.extend(_boundary_alignment_angles(part))
+        obs_list = list(obstacle_parts(base_shape))
+        # Nearer obstacles first so the cap keeps contact-relevant edges.
+        if isinstance(sheet, Polygon) and not sheet.is_empty:
+            sc = sheet.centroid
+            obs_list.sort(
+                key=lambda p: float(
+                    math.hypot(
+                        float(p.centroid.x) - float(sc.x),
+                        float(p.centroid.y) - float(sc.y),
+                    )
+                )
+            )
+    # Relative flush before absolute obstacle headings so the cap keeps B angles.
+    if shape_to_place is not None and isinstance(sheet, Polygon):
+        ref = (float(sheet.centroid.x), float(sheet.centroid.y))
+        flush_obs: list[BaseGeometry] = [sheet]
+        flush_obs.extend(obs_list)
+        extra.extend(
+            part_obstacle_alignment_angles(
+                shape_to_place,
+                flush_obs,
+                ref_xy=ref,
+                max_angles=max(int(num_angles) * 3, 12),
+            )
+        )
+    for part in obs_list:
+        extra.extend(_boundary_alignment_angles(part))
     merged: list[float] = []
     seen: set[float] = set()
     for angle in grid + extra:

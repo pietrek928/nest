@@ -1,0 +1,11 @@
+Telem log: artifacts/tune/bench_telem.log
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=0...
+  -> parts=136 area=0.677 kiss_s=0.00 kiss_o=0.57 auc=0.94 ok=True overlap_ok=True free=large_void/84.7 void=0/786/30/30 time=1239.22s
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=1...
+  -> parts=129 area=0.652 kiss_s=0.00 kiss_o=0.51 auc=0.97 ok=True overlap_ok=True free=large_void/95.6 void=0/1115/36/36 time=1474.22s
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=2...
+  -> parts=130 area=0.639 kiss_s=0.00 kiss_o=0.49 auc=0.96 ok=True overlap_ok=True free=large_void/99.4 void=0/1323/51/51 time=1482.19s
+
+| Case | Demand | Propose | DFS | Parts | Area | ΔParts | KissS | KissO | AUC | Time | Indep |
+|------|--------|---------|-----|-------|------|--------|-------|-------|-----|------|-------|
+| cli_rect_tri_strip_12x12 | 0.96 | shipped | merged_loose_tight | 131.7 | 0.656 | 131.7 | 0.00 | 0.52 | 0.96 | 1398.54s | True |

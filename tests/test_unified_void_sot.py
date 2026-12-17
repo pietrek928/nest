@@ -291,6 +291,27 @@ def test_free_space_cloud_emits_in_void(free_space_cloud_setup):
     assert len(keys) == len(out)
 
 
+def test_free_space_cloud_interior_hit_on_l_void(free_space_cloud_setup):
+    """Irregular void bbox must not starve interior Halton hits (L-propose)."""
+    geom, _void, cfg = free_space_cloud_setup
+    # Fat L: bbox mostly empty; fixed 64 draws often miss the arm without redraw.
+    l_void = box(0, 0, 20, 4).union(box(0, 0, 4, 20))
+    cfg = ProposeConfig(
+        use_free_space_cloud=True,
+        free_space_cloud_samples=32,
+        free_space_cloud_angles=8,
+    )
+    out = propose_placements_free_space_cloud(
+        l_void,
+        propose_geom=geom,
+        propose_cfg=cfg,
+        top_n=16,
+    )
+    assert len(out) > 0
+    for x, y, _a in out:
+        assert l_void.covers(Point(x, y))
+
+
 def test_proposer_enabled_blocks_cloud_when_excluded():
     enabled = frozenset(
         p.value for p in ZONE_PROPOSERS[PlaceZone.VoidSeek]

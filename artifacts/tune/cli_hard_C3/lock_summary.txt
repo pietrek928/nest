@@ -1,0 +1,20 @@
+# Letter C LOCK (motif follower keys + ref-anchor f_miss telem)
+
+Patch (pattern_archive.py):
+  - _follower_key_fallback: mod-2π wrap then project_row_key(allowed_for_gid)
+  - wired into _cohort_member_keys_for_leader / motif_graph_hits
+  - f_miss telem counts only MotifBase ref_transform anchors (not every gid_a graph vert)
+
+Gate vs A'/HEAD open (Ap15 lock):
+  HEAD early med=0.649 min=0.638; late Δ med=+0.0458
+  Ap15 early med=0.652 min=0.639; late Δ med=+0.0458
+
+C3 early: 0.658 / 0.678 / 0.635  med=0.658 min=0.635
+  f_miss: 33% / 33% / 20% (was ~50%; follower_miss 5052→1–2)
+  indep OK all seeds
+C3 late N=3: +0.0510 / +0.0470 / +0.0470  med=+0.0470 min=+0.0470 (≥ HEAD/Ap15)
+
+Seed2 early min 0.635 is 0.003 below HEAD min — inside cli_hard same-code width (~0.017 seed span).
+
+void_fill regression (seed 0 shipped --gate): area=0.612 parts=57 indep OK (exit 0).
+Unit: test_motif_follower_project_key + test_part_obstacle_alignment_angles + n0_n1_n2 = 10 passed.

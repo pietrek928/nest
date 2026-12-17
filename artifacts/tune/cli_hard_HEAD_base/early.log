@@ -1,0 +1,12 @@
+Telem log: artifacts/tune/bench_telem.log
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=0...
+  -> parts=131 area=0.649 kiss_s=0.00 kiss_o=0.53 auc=0.97 ok=True overlap_ok=True free=large_void/87.0 void=0/1326/44/44 time=1445.56s
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=1...
+  -> parts=134 area=0.655 kiss_s=0.00 kiss_o=0.52 auc=0.98 ok=True overlap_ok=True free=large_void/100.5 void=0/1761/65/65 time=1391.07s
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=2...
+  -> parts=131 area=0.638 kiss_s=0.00 kiss_o=0.50 auc=0.97 ok=True overlap_ok=True free=large_void/94.1 void=0/1796/68/68 time=1583.47s
+  GATE FAIL cli_rect_tri_strip_12x12: ['area_coverage']
+
+| Case | Demand | Propose | DFS | Parts | Area | ΔParts | KissS | KissO | AUC | Time | Indep |
+|------|--------|---------|-----|-------|------|--------|-------|-------|-----|------|-------|
+| cli_rect_tri_strip_12x12 | 0.96 | shipped | merged_loose_tight | 132.0 | 0.647 | 132.0 | 0.00 | 0.52 | 0.97 | 1473.37s | True |

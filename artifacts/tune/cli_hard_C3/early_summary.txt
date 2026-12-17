@@ -1,0 +1,4 @@
+# C3 early (seed0 from early_seed0.log; 1-2 from early_s12.log)
+  -> parts=131 area=0.658 kiss_s=0.00 kiss_o=0.54 auc=0.97 ok=True overlap_ok=True free=large_void/77.9 void=0/452/16/16 time=1388.64s
+  -> parts=136 area=0.678 kiss_s=0.00 kiss_o=0.55 auc=0.94 ok=True overlap_ok=True free=large_void/88.1 void=0/27/0/0 time=1566.05s
+  -> parts=126 area=0.635 kiss_s=0.00 kiss_o=0.52 auc=0.97 ok=True overlap_ok=True free=large_void/101.9 void=0/1505/55/55 time=1841.32s

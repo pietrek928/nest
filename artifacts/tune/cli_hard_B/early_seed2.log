@@ -1,0 +1,7 @@
+Telem log: artifacts/tune/bench_telem.log
+Running cli_rect_tri_strip_12x12 | shipped | merged_loose_tight | seed=2...
+  -> parts=139 area=0.686 kiss_s=0.00 kiss_o=0.50 auc=0.93 ok=True overlap_ok=True free=large_void/93.3 void=0/1604/49/49 time=1461.30s
+
+| Case | Demand | Propose | DFS | Parts | Area | ΔParts | KissS | KissO | AUC | Time | Indep |
+|------|--------|---------|-----|-------|------|--------|-------|-------|-----|------|-------|
+| cli_rect_tri_strip_12x12 | 0.96 | shipped | merged_loose_tight | 139.0 | 0.686 | 139.0 | 0.00 | 0.50 | 0.93 | 1461.30s | True |
