@@ -30,6 +30,7 @@ from nest_graph.config import (
     RankingMode,
     dedupe_transforms,
     floor_void_seek_budgets,
+    resolve_raycast_num_rays,
     subsample_transforms_with_pinned,
 )
 from nest_graph.geometry import Geometry
@@ -178,7 +179,7 @@ def _accumulate_ray_span_telem(
     cascade_stats_out: dict | None,
     propose_geom: ProposeGeometry | None,
 ) -> None:
-    """Fold last-call short-span ray telem into cascade densify stats."""
+    """Fold last-call short-span / reject-split ray telem into cascade stats."""
     if cascade_stats_out is None or propose_geom is None:
         return
     kept = int(getattr(propose_geom, "_last_ray_short_span_kept", 0) or 0)
@@ -195,6 +196,21 @@ def _accumulate_ray_span_telem(
         cascade_stats_out["ray_min_span"] = (
             min_span if prev < 0.0 else min(prev, min_span)
         )
+    cascade_stats_out["ray_rej_pen"] = int(
+        cascade_stats_out.get("ray_rej_pen", 0) or 0
+    ) + int(getattr(propose_geom, "_last_ray_rej_pen", 0) or 0)
+    cascade_stats_out["ray_rej_margin"] = int(
+        cascade_stats_out.get("ray_rej_margin", 0) or 0
+    ) + int(getattr(propose_geom, "_last_ray_rej_margin", 0) or 0)
+    cascade_stats_out["ray_except_n"] = int(
+        cascade_stats_out.get("ray_except_n", 0) or 0
+    ) + int(getattr(propose_geom, "_last_ray_except_n", 0) or 0)
+    cascade_stats_out["ray_emit_repair"] = int(
+        cascade_stats_out.get("ray_emit_repair", 0) or 0
+    ) + int(getattr(propose_geom, "_last_ray_emit_repair", 0) or 0)
+    cascade_stats_out["ray_cast_repair"] = int(
+        cascade_stats_out.get("ray_cast_repair", 0) or 0
+    ) + int(getattr(propose_geom, "_last_ray_cast_repair", 0) or 0)
 
 
 def _union_sniper_keys(
@@ -866,15 +882,17 @@ def _void_seek_densify(
     telem["densify_xy_in"] = int(densify_xy_in)
     telem["props_empty"] = int(arr.shape[0] == 0)
     telem["densify_empty"] = int(densify_arr.shape[0] == 0)
-    # L3: cloud when densify empty / drop / xy∉free; also under large free
-    # basins so deep Halton samples are not starved by rim densify.
+    ray_kept = int((telem.get("emitted_by_proposer") or {}).get("raycasting", 0) or 0)
+    # L2c: when densify ray kept==0, arm cloud last-resort (same emit SoT).
     need_cloud = densify_arr.shape[0] == 0 or (
         use_void_yield
         and (
             telem.get("void_yield_tag") == "void_yield_drop"
             or densify_xy_in == 0
         )
-    )
+    ) or (void_path and ray_kept == 0)
+    if void_path and ray_kept == 0:
+        telem["cloud_on_ray_empty"] = 1
     if (
         not need_cloud
         and void_path
@@ -1557,6 +1575,12 @@ def _collect_explorer_candidates(
             ):
                 rim_anchors = extras.packed_polys
             _ray_t0 = time.perf_counter()
+            _void_zone = state.cascade_zone in (
+                place_zone_token(PlaceZone.VoidSeek), "void_seek",
+            )
+            _attract = None
+            if _void_zone and ctx.pt_push is not None:
+                _attract = (float(ctx.pt_push.x), float(ctx.pt_push.y))
             state.ext(
                 "raycasting",
                 propose_placements_raycasting(
@@ -1566,7 +1590,7 @@ def _collect_explorer_candidates(
                     ctx.min_dist,
                     use_free_region=use_free_region,
                     top_n=rc_cap,
-                    num_rays=cfg.raycast_num_rays,
+                    num_rays=resolve_raycast_num_rays(cfg),
                     num_angles=cfg.raycast_num_angles,
                     anchor_stride=cfg.raycast_anchor_stride,
                     focal_shape=ctx.focal_shape,
@@ -1574,6 +1598,9 @@ def _collect_explorer_candidates(
                     propose_geom=ctx.propose_geom,
                     pt_push=ctx.pt_push,
                     rim_anchor_geoms=rim_anchors,
+                    attract_xy=_attract,
+                    placement_angles=ctx.placement_angles,
+                    propose_cfg=cfg,
                 ),
                 max_items=rc_cap,
             )
@@ -1991,6 +2018,9 @@ def _collect_inward_bridge_explorers(
         if rc_cap > 0:
             rim_anchors = extras.packed_polys
             before = len((state.proposer_keys or {}).get("raycasting") or ())
+            _attract = None
+            if ctx.pt_push is not None:
+                _attract = (float(ctx.pt_push.x), float(ctx.pt_push.y))
             raw = propose_placements_raycasting(
                 ctx.base_shape,
                 ctx.shape_to_place,
@@ -1998,7 +2028,7 @@ def _collect_inward_bridge_explorers(
                 ctx.min_dist,
                 use_free_region=ctx.use_free_region,
                 top_n=rc_cap,
-                num_rays=cfg.raycast_num_rays,
+                num_rays=resolve_raycast_num_rays(cfg),
                 num_angles=cfg.raycast_num_angles,
                 anchor_stride=cfg.raycast_anchor_stride,
                 focal_shape=ctx.focal_shape,
@@ -2006,6 +2036,9 @@ def _collect_inward_bridge_explorers(
                 propose_geom=ctx.propose_geom,
                 pt_push=ctx.pt_push,
                 rim_anchor_geoms=rim_anchors,
+                attract_xy=_attract,
+                placement_angles=ctx.placement_angles,
+                propose_cfg=cfg,
             )
             if state.cascade_stats_out is not None:
                 state.cascade_stats_out["inward_ray_raw"] = int(len(raw))
@@ -3311,6 +3344,7 @@ def proposed_transforms_for_groups(
     densify_stats_xy_in: int = 0
     densify_stats_min_step: float = 0.0
     densify_stats_cloud_skip: str = ""
+    densify_stats_cloud_on_ray: int = 0
     pocket_skips_all: list[str] = []
     cascade_agg: dict = {
         "cascade_stopped_after": "none",
@@ -3998,6 +4032,8 @@ def proposed_transforms_for_groups(
             skip_s = str(densify_telem.get("free_space_cloud_skip", "") or "")
             if skip_s:
                 densify_stats_cloud_skip = skip_s
+            if int(densify_telem.get("cloud_on_ray_empty", 0) or 0):
+                densify_stats_cloud_on_ray = 1
         if (
             zones_used_out is not None
             and propose_cfg.place_profiles_enabled
@@ -4183,6 +4219,7 @@ def proposed_transforms_for_groups(
         densify_stats_out["void_yield_tag"] = densify_stats_yield_tag
         densify_stats_out["densify_xy_in"] = int(densify_stats_xy_in)
         densify_stats_out["free_space_cloud_skip"] = str(densify_stats_cloud_skip)
+        densify_stats_out["cloud_on_ray_empty"] = int(densify_stats_cloud_on_ray)
 
     # Batch-pack re-runs full proposers per anchor; only useful on empty / near-empty sheets.
     if propose_cfg.use_batch_pack and len(out) >= 2 and not placed:

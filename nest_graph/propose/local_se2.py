@@ -355,9 +355,11 @@ def local_se2_selection(
     """Slide/rotate selected parts via native polish_se2_part.
 
     Prefer ``SelectionEditCtx`` as the first argument; legacy kwargs remain.
-    Board_adj uses ±exterior tangent only. Floating parts attract toward the
-    nearest spine pole with ±45/±90 slides when ``enable_gravity_compaction``
-    is True. Empty ``poles`` skips pole pull (no SW/corner fallback).
+    Board_adj uses ±exterior tangent only. Floating parts pull toward the
+    nearest spine pole (mode ``pole``) when ``enable_gravity_compaction`` is
+    True. Hole-open / away arm uses mode ``pole_away`` (strict radial increase
+    of centroid→pole distance). Empty ``poles`` skips pole pull (no SW/corner
+    fallback). Post-pack min-x+y corner compaction stays banned.
     """
     void_geoms = None
     part_bases = None
@@ -559,6 +561,7 @@ def local_se2_selection(
             continue
         stats["attempted"] += 1
 
+        use_pole_away = False
         if is_rim:
             dirs = exterior_tangent_dirs(sheet, poly)
             if not dirs:
@@ -617,10 +620,13 @@ def local_se2_selection(
             ux, uy = dx / dist0, dy / dist0
             if away_floaters:
                 dirs = _slide_dirs(-ux, -uy)
+                # L3: radial pole_away (strict increase centroid→pole), not slide.
                 use_pole_metric = False
+                use_pole_away = True
             else:
                 dirs = _slide_dirs(ux, uy)
                 use_pole_metric = True
+                use_pole_away = False
 
         # A2a: reuse out_geoms / locked natives — no per-part as_geometry.
         others_g = [
@@ -636,10 +642,21 @@ def local_se2_selection(
         stats["se2_native_hits"] += 1
         max_t = max(
             sheet_diag,
-            dist0 if use_pole_metric else 0.0,
+            dist0 if (use_pole_metric or use_pole_away) else 0.0,
             coarse_step * max_coarse,
         )
         scene = StaticCollisionScene.build(obs_with_voids, 0.5)
+        if use_pole_away:
+            se2_mode = "pole_away"
+        elif use_pole_metric:
+            se2_mode = "pole"
+        else:
+            se2_mode = "slide"
+        pole_xy = (
+            (float(pull_pole.x), float(pull_pole.y))
+            if pull_pole is not None and (use_pole_metric or use_pole_away)
+            else None
+        )
         # A3a: horizon+legs only for pole gravity (nfp_lite keeps defaults off).
         polished = polish_se2_part(
             part_g,
@@ -650,14 +667,10 @@ def local_se2_selection(
             n_angles=n_angles,
             max_t=float(max_t),
             min_dist=float(min_dist),
-            mode="pole" if use_pole_metric else "slide",
-            pole=(
-                (float(pull_pole.x), float(pull_pole.y))
-                if use_pole_metric and pull_pole is not None
-                else None
-            ),
+            mode=se2_mode,
+            pole=pole_xy,
             scene=scene,
-            exact_horizon=bool(use_pole_metric),
+            exact_horizon=bool(use_pole_metric or use_pole_away),
             # Winner legs dual-missed vs A2a; keep horizon-only for A3a.
             winner_legs=False,
         )
@@ -695,12 +708,14 @@ def local_se2_selection(
         stats["se2_native_accepted"] += 1
         if is_rim:
             stats["tangent_moves"] += 1
-        elif use_pole_metric and pull_pole is not None:
+        elif pull_pole is not None and (use_pole_metric or use_pole_away):
             d1 = math.hypot(
                 float(cand.centroid.x) - float(pull_pole.x),
                 float(cand.centroid.y) - float(pull_pole.y),
             )
             stats["pole_distance_delta"] += d1 - dist0
+            if use_pole_away:
+                stats["hole_open_away"] = int(stats.get("hole_open_away", 0) or 0) + 1
             dth = abs(((cand_tr[2] - tr[2] + math.pi) % (2 * math.pi)) - math.pi)
             if dth > 1e-9:
                 stats["theta_changed_count"] += 1
@@ -717,27 +732,7 @@ def local_se2_selection(
         # H2: telem miss; post_pack overlap_revert is the commit restore.
         stats["se2_final_overlap_fail"] = 1
 
-    # force_hole is always True from apply_post_pack_and_telem; gate was a no-op.
-    gls_insert_separate_pass(
-        out_polys=out_polys,
-        out_tr=out_tr,
-        out_geoms=out_geoms,
-        sel=sel,
-        group_ids=group_ids,
-        part_by_group=part_by_group,
-        part_geoms=part_geoms,
-        voids=voids,
-        locked=locked,
-        board_set=board_set,
-        min_dist=float(min_dist),
-        sheet_diag=float(sheet_diag),
-        n_angles=n_angles,
-        max_coarse=max_coarse,
-        coarse_step=float(coarse_step),
-        stats=stats,
-        propose_cfg=propose_cfg,
-        edit_ctx=ctx,
-    )
+    # L3: deleted muted gls_insert_separate_pass call (helper retained for tests).
 
     if pole_live and pole is not None:
         hole_r1 = _clearance_at_pole(pole, out_polys, sel)

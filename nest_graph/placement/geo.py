@@ -10,15 +10,107 @@ from nest_graph.utils import get_shape_exteriors
 
 from nest_graph.geometry import Geometry, voronoi_vertices
 from nest_graph.propose.context import search_region_for_placement
+from nest_graph.geometry import batch_evaluate_local_placement_validity
+from nest_graph.placement.common import resolve_placement_angles
+from nest_graph.placement.guidance import propose_placements_guidance_cast
+from nest_graph.placement.pattern import emit_packing_clear_batch
+from nest_graph.placement.perimeter import (
+    harvest_boundary_ring_coords,
+    vertex_anchors_from_geom,
+)
+from nest_graph.placement.scene import placement_clearance_epsilon
 from nest_graph.propose.geometry import (
     ProposeGeometry,
     batch_valid_flags,
     filter_candidates_batch,
 )
-from nest_graph.placement.perimeter import (
-    harvest_boundary_ring_coords,
-    vertex_anchors_from_geom,
-)
+
+
+def _append_ray_hit_pairs(
+    pts: Sequence[tuple[float, float]],
+    out: list[tuple[float, float, float, int, float]],
+    *,
+    attract_x: float,
+    attract_y: float,
+    frac_den: float,
+    ray_len: float,
+) -> None:
+    """Append (x, y, span, is_mouth, attract_dist) from ordered frac pairs."""
+    i = 0
+    n = len(pts)
+    while i < n:
+        if i + 1 < n:
+            x0, y0 = float(pts[i][0]), float(pts[i][1])
+            x1, y1 = float(pts[i + 1][0]), float(pts[i + 1][1])
+            span = math.hypot(x1 - x0, y1 - y0) / frac_den
+            a0 = math.hypot(x0 - attract_x, y0 - attract_y)
+            a1 = math.hypot(x1 - attract_x, y1 - attract_y)
+            out.append((x0, y0, span, 1, a0))
+            out.append((x1, y1, span, 0, a1))
+            i += 2
+        else:
+            x0, y0 = float(pts[i][0]), float(pts[i][1])
+            a0 = math.hypot(x0 - attract_x, y0 - attract_y)
+            out.append((x0, y0, float(ray_len), 1, a0))
+            i += 1
+
+
+def _corridor_rank_span(span: float, span_floor: float, med_span: float) -> int:
+    """0 = usable corridor band [floor, med]; 1 = noise/fat (demoted)."""
+    if span_floor - 1e-12 <= span <= med_span + 1e-12:
+        return 0
+    return 1
+
+
+def _ray_filter_guidance_split(
+    propose_geom: ProposeGeometry,
+    ordered: Sequence[tuple[float, float, float]],
+    pt_push: Point,
+    top_n: int,
+) -> tuple[
+    list[tuple[float, float, float]],
+    list[tuple[float, float, float]],
+    int,
+    int,
+]:
+    """Guidance-margin filter with pen vs margin reject split (L2)."""
+    margin = 0.0
+    min_dist = float(getattr(propose_geom, "_min_dist", 0.0) or 0.0)
+    if min_dist > 0.0:
+        margin = min_dist + placement_clearance_epsilon(
+            min_dist,
+            ratio=float(getattr(propose_geom, "_epsilon_ratio", 0.05) or 0.05),
+        )
+    obstacles = propose_geom.obstacle_geoms_for_batch()
+    cfg = propose_geom._propose_guidance_cfg(pt_push)
+    kept: list[tuple[float, float, float]] = []
+    rejected: list[tuple[float, float, float]] = []
+    rej_pen = 0
+    rej_margin = 0
+    chunk = max(int(top_n) * 2, 32)
+    for start in range(0, len(ordered), chunk):
+        block = list(ordered[start:start + chunk])
+        rows = batch_evaluate_local_placement_validity(
+            propose_geom.part,
+            [(float(c[0]), float(c[1]), float(c[2])) for c in block],
+            obstacles,
+            cfg,
+        )
+        for coords, (is_pen, clearance) in zip(block, rows, strict=True):
+            if is_pen:
+                rej_pen += 1
+                rejected.append(coords)
+                continue
+            if margin > 0.0 and float(clearance) < margin:
+                rej_margin += 1
+                rejected.append(coords)
+                continue
+            kept.append(coords)
+            if len(kept) >= int(top_n):
+                return kept[: int(top_n)], rejected, rej_pen, rej_margin
+        if len(kept) >= int(top_n):
+            break
+    return kept[: int(top_n)], rejected, rej_pen, rej_margin
 
 
 def densify_points(geometry, distance, *, include_holes: bool = False):
@@ -180,10 +272,11 @@ def propose_placements_raycasting(
     propose_geom: ProposeGeometry,
     pt_push: Point,
     rim_anchor_geoms: Sequence[BaseGeometry | Geometry] | None = None,
+    attract_xy: tuple[float, float] | None = None,
+    placement_angles: np.ndarray | Sequence[float] | None = None,
+    propose_cfg=None,
 ) -> List[Tuple[float, float, float]]:
-    """
-    Proposes placements by casting rays from boundary vertices into the interior.
-    """
+    """Cast rays from boundary vertices; filter guidance then emit/cast repair (L2)."""
     region = search_region_for_placement(
         base_shape, sheet, sheet, min_dist,
         use_free_region=use_free_region, border_focus=border_focus,
@@ -198,20 +291,21 @@ def propose_placements_raycasting(
     else:
         anchor_source = base_shape if not base_shape.is_empty else region
 
-    attract = (
-        focal_shape.centroid
-        if focal_shape is not None and not focal_shape.is_empty
-        else region.centroid
-    )
-
-    attract_x, attract_y = float(attract.x), float(attract.y)
+    if attract_xy is not None:
+        attract_x, attract_y = float(attract_xy[0]), float(attract_xy[1])
+    else:
+        attract = (
+            focal_shape.centroid
+            if focal_shape is not None and not focal_shape.is_empty
+            else region.centroid
+        )
+        attract_x, attract_y = float(attract.x), float(attract.y)
 
     t_ray0 = time.perf_counter()
     region_g = propose_geom.region_geometry(region)
     if region_g is None:
         return []
 
-    # Prefer native region rings when the anchor source is the search region.
     src_for_harvest: BaseGeometry | Geometry = anchor_source
     if anchor_source is region:
         src_for_harvest = region_g
@@ -233,10 +327,16 @@ def propose_placements_raycasting(
         anchors_xy = [anchors_xy[int(i * step)] for i in range(max_anchors)]
 
     min_x, min_y, max_x, max_y = region.bounds
-    ray_len = np.sqrt((max_x - min_x)**2 + (max_y - min_y)**2)
+    ray_len = np.sqrt((max_x - min_x) ** 2 + (max_y - min_y) ** 2)
 
-    ray_angles = np.linspace(0, 2*np.pi, num_rays, endpoint=False)
-    placement_angles = np.linspace(0, 2*np.pi, num_angles, endpoint=False)
+    ray_angles = np.linspace(0, 2 * np.pi, num_rays, endpoint=False)
+    # L2: A′ grain via resolve_placement_angles (same as erosion/walk).
+    place_angles = resolve_placement_angles(
+        np.asarray(placement_angles, dtype=np.float64)
+        if placement_angles is not None
+        else None,
+        int(num_angles),
+    )
 
     stride = max(1, anchor_stride)
     sample_fracs = (0.1, 0.5)
@@ -248,37 +348,13 @@ def propose_placements_raycasting(
             dy = ray_len * float(np.sin(r_angle))
             origins.append((float(ax), float(ay)))
             directions.append((dx, dy))
-    # P2: fuse ray hits with per-interval span (pair ordered sample_fracs).
-    # sample_fracs=(0.1, 0.5) → span ≈ dist(mouth, mid) / 0.4; mouth = 0.1 hit.
     n_frac = len(sample_fracs)
     mouth_frac = float(sample_fracs[0]) if n_frac else 0.1
     mid_frac = float(sample_fracs[1]) if n_frac >= 2 else mouth_frac
     frac_den = max(abs(mid_frac - mouth_frac), 1e-9)
 
-    def _append_ray_hits(
-        pts: Sequence[tuple[float, float]],
-        out: list[tuple[float, float, float, int, float]],
-    ) -> None:
-        """Append (x, y, span, is_mouth, attract) using ordered frac pairs."""
-        i = 0
-        n = len(pts)
-        while i < n:
-            if i + 1 < n:
-                x0, y0 = float(pts[i][0]), float(pts[i][1])
-                x1, y1 = float(pts[i + 1][0]), float(pts[i + 1][1])
-                span = math.hypot(x1 - x0, y1 - y0) / frac_den
-                a0 = math.hypot(x0 - attract_x, y0 - attract_y)
-                a1 = math.hypot(x1 - attract_x, y1 - attract_y)
-                out.append((x0, y0, span, 1, a0))
-                out.append((x1, y1, span, 0, a1))
-                i += 2
-            else:
-                x0, y0 = float(pts[i][0]), float(pts[i][1])
-                a0 = math.hypot(x0 - attract_x, y0 - attract_y)
-                out.append((x0, y0, float(ray_len), 1, a0))
-                i += 1
-
     hits_meta: list[tuple[float, float, float, int, float]] = []
+    ray_except_n = 0
     if origins:
         try:
             coords_flat, offsets = region_g.clip_ray_interior_batch(
@@ -292,18 +368,31 @@ def propose_placements_raycasting(
                     (float(coords_flat[2 * k]), float(coords_flat[2 * k + 1]))
                     for k in range(a, b)
                 ]
-                _append_ray_hits(pts, hits_meta)
+                _append_ray_hit_pairs(
+                    pts,
+                    hits_meta,
+                    attract_x=attract_x,
+                    attract_y=attract_y,
+                    frac_den=frac_den,
+                    ray_len=float(ray_len),
+                )
         except Exception:
+            ray_except_n += 1
             for (ox, oy), (dx, dy) in zip(origins, directions, strict=True):
                 try:
                     hits = region_g.clip_ray_interior(
                         (ox, oy), (dx, dy), float(ray_len), sample_fracs,
                     )
                 except Exception:
+                    ray_except_n += 1
                     hits = []
-                _append_ray_hits(
+                _append_ray_hit_pairs(
                     [(float(x), float(y)) for x, y in hits],
                     hits_meta,
+                    attract_x=attract_x,
+                    attract_y=attract_y,
+                    frac_den=frac_den,
+                    ray_len=float(ray_len),
                 )
 
     pose_list: list[tuple[float, float, float]] = []
@@ -312,14 +401,8 @@ def propose_placements_raycasting(
     rank_span_list: list[float] = []
     mouth_list: list[int] = []
     seen: set[tuple[float, float, float]] = set()
-    pool_cap = max(top_n * 3, top_n)
-    # Modest expand past pool_cap so short invalid corridors cannot starve clear
-    # mid-chords before filter; lex re-rank valid survivors for top_n.
-    # P0: thrift void densify ray storm. Was max(pool_cap×2, top_n×6) ≡ top_n×6
-    # (peak_ray 3072 / prop_ms~10s). Cap at top_n×4 — attract-sorted head; ×3
-    # under-shot early min vs H2e; not Motif tip /4.
+    # peak_ray telem = max emit across iters; densify ray=0/0 is kept count.
     expand_cap = max(int(top_n) * 4, int(top_n))
-    # March is 64 steps along ray_len; spans below ~2 steps are noise (late miss).
     span_floor = max(float(ray_len) / 32.0, 1e-6)
     min_span = -1.0
     short_n = 0
@@ -334,16 +417,15 @@ def propose_placements_raycasting(
             1 for s in spans if span_floor - 1e-12 <= s <= med_span + 1e-12
         )
 
-    def _corridor_rank(span: float) -> int:
-        # 0 = usable corridor band [floor, med]; 1 = noise/fat (demoted).
-        if span_floor - 1e-12 <= span <= med_span + 1e-12:
-            return 0
-        return 1
-
-    # Expand by attract (late-safe mid-chord supply); corridor lex only on clears.
-    hits_meta.sort(key=lambda h: (h[4], _corridor_rank(h[2]), 0 if h[3] else 1))
+    hits_meta.sort(
+        key=lambda h: (
+            h[4],
+            _corridor_rank_span(h[2], span_floor, med_span),
+            0 if h[3] else 1,
+        )
+    )
     for pt_x, pt_y, span, is_mouth, hit_cost in hits_meta:
-        for p_angle in placement_angles:
+        for p_angle in place_angles:
             coords = (pt_x, pt_y, float(p_angle))
             key = (round(coords[0], 4), round(coords[1], 4), round(coords[2], 4))
             if key in seen:
@@ -352,23 +434,29 @@ def propose_placements_raycasting(
             pose_list.append(coords)
             cost_list.append(hit_cost)
             span_list.append(span)
-            rank_span_list.append(float(_corridor_rank(span)))
+            rank_span_list.append(
+                float(_corridor_rank_span(span, span_floor, med_span))
+            )
             mouth_list.append(int(is_mouth))
             if len(pose_list) >= expand_cap:
                 break
         if len(pose_list) >= expand_cap:
             break
 
+    propose_geom._last_ray_except_n = int(ray_except_n)
+    propose_geom._last_ray_rej_pen = 0
+    propose_geom._last_ray_rej_margin = 0
+    propose_geom._last_ray_rejected = []
     if not pose_list:
         propose_geom._last_ray_short_span_kept = 0
         propose_geom._last_ray_short_span_n = int(short_n)
         propose_geom._last_ray_min_span = float(min_span)
         return []
     _ray_ms = (time.perf_counter() - t_ray0) * 1000.0
-    propose_geom._last_raycast_ms = float(getattr(propose_geom, "_last_raycast_ms", 0.0) or 0.0) + _ray_ms
+    propose_geom._last_raycast_ms = float(
+        getattr(propose_geom, "_last_raycast_ms", 0.0) or 0.0
+    ) + _ray_ms
     span_map = {c: sp for c, sp in zip(pose_list, span_list, strict=True)}
-    # P4: sort by final survivor key, then validity-chunk until top_n (same order
-    # as filter-all-then-sort; skip validating the attract-tail once filled).
     order = sorted(
         range(len(pose_list)),
         key=lambda i: (
@@ -378,26 +466,44 @@ def propose_placements_raycasting(
         ),
     )
     ordered = [pose_list[i] for i in order]
-    chunk = max(int(top_n) * 2, 32)
-    valid: list[tuple[float, float, float]] = []
-    for start in range(0, len(ordered), chunk):
-        block = ordered[start:start + chunk]
-        flags = batch_valid_flags(propose_geom, block, pt_push)
-        for coords, ok in zip(block, flags, strict=True):
-            if not ok:
-                continue
-            valid.append(coords)
-            if len(valid) >= int(top_n):
-                break
-        if len(valid) >= int(top_n):
-            break
-    kept = valid[: int(top_n)]
+    kept, rejected, rej_pen, rej_margin = _ray_filter_guidance_split(
+        propose_geom, ordered, pt_push, int(top_n),
+    )
+    propose_geom._last_ray_rej_pen = int(rej_pen)
+    propose_geom._last_ray_rej_margin = int(rej_margin)
+    propose_geom._last_ray_rejected = list(rejected[: max(int(top_n) * 2, 16)])
+
+    # L2 repair: margin-dominated → emit SoT; pen-dominated → guidance_cast.
+    if not kept and ordered:
+        if int(rej_margin) >= int(rej_pen):
+            emit_flags = emit_packing_clear_batch(propose_geom, ordered)
+            kept = [
+                c for c, ok in zip(ordered, emit_flags, strict=True) if ok
+            ][: int(top_n)]
+            propose_geom._last_ray_emit_repair = int(len(kept))
+        elif propose_cfg is not None and rejected:
+            cast_out = propose_placements_guidance_cast(
+                rejected[: max(int(top_n) * 2, 8)],
+                pt_push,
+                propose_geom,
+                propose_cfg,
+                min_dist=float(min_dist),
+                top_n=int(top_n),
+            )
+            kept = list(cast_out)[: int(top_n)]
+            propose_geom._last_ray_cast_repair = int(len(kept))
+        else:
+            propose_geom._last_ray_emit_repair = 0
+            propose_geom._last_ray_cast_repair = 0
+    else:
+        propose_geom._last_ray_emit_repair = 0
+        propose_geom._last_ray_cast_repair = 0
+
     short_kept = sum(
         1
         for c in kept
         if span_floor - 1e-12 <= span_map.get(c, 1e9) <= med_span + 1e-12
     )
-    # Last-call telem (pipeline accumulates into cascade / densify).
     propose_geom._last_ray_short_span_kept = int(short_kept)
     propose_geom._last_ray_short_span_n = int(short_n)
     propose_geom._last_ray_min_span = float(min_span)

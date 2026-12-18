@@ -196,6 +196,8 @@ def format_void_leak_line(p: VoidLeakPayload) -> str:
         f"side_pack={sp_e}/{sp_p} cloud={fsc_e}/{fsc_p}"
         f"{('/' + str(propose_stats.get('free_space_cloud_skip') or (densify.get('free_space_cloud_skip') or '') or '-')) if int(fsc_e) == 0 else ''} "
 
+        # densify ray=e/p is last densify pass only; peak_ray (letter telem) is
+        # max primary∪densify emit across iters (inward_peak.raycasting).
         f"ray={int((densify.get('emitted_by_proposer') or {}).get('raycasting', 0))}/"
         f"{int((densify.get('pool_by_proposer') or {}).get('raycasting', 0))} "
         f"voronoi={int((densify.get('emitted_by_proposer') or {}).get('voronoi', 0))}/"
@@ -691,6 +693,18 @@ def build_void_leak_dict(p: VoidLeakPayload) -> dict:
             or propose_stats.get("local_se2_moved", 0)
             or 0
         ),
+        "pole_distance_delta": float(
+            (propose_stats.get("local_se2") or {}).get("pole_distance_delta", 0.0)
+            or propose_stats.get("pole_distance_delta", 0.0)
+            or 0.0
+        ),
+        "hole_open_away": int(
+            (propose_stats.get("local_se2") or {}).get("hole_open_away", 0)
+            or propose_stats.get("hole_open_away", 0)
+            or 0
+        ),
+        "arch_pref_n": int(propose_stats.get("arch_pref_n", 0) or 0),
+        "niche_feed_placed": int(propose_stats.get("niche_feed_placed", 0) or 0),
         "motif_sequential_partial": int(
             propose_stats.get("motif_sequential_partial", 0) or 0
         ),
@@ -740,6 +754,63 @@ def build_motif_telem(
     return motif_telem
 
 
+def void_graph_to_nest_hollow(
+    *,
+    n_void_graph: int,
+    n_void_nest: int,
+    void_cap: int | None = None,
+    graph_min: int = 20,
+) -> bool:
+    """Shared hollow predicate (funnel + compose). Letter L1.
+
+    With ``void_cap`` (greedy MIS over in-void verts): hollow when nest is
+    below 75% of that capacity. Without cap: classic nest ≤ 25% of graph
+    (and graph > ``graph_min``).
+    """
+    g = int(n_void_graph)
+    n = int(n_void_nest)
+    if g <= 0:
+        return False
+    if void_cap is not None and int(void_cap) > 0:
+        return n < max(1, int(0.75 * int(void_cap)))
+    return g > int(graph_min) and n <= max(1, int(0.25 * g))
+
+
+def void_funnel_credit_hollow(
+    *,
+    bottleneck: str,
+    n_void_graph: int,
+    n_void_nest: int,
+    void_cap: int | None = None,
+) -> bool:
+    """AMAF / niche hollow arm (distinct from funnel label).
+
+    ``graph_to_nest`` / nest=0 → hollow. On ``props_empty`` (emitter drought):
+    poison only when still capacity-starved (nest < 0.75·cap). Nest≈cap is
+    exempt even if classic nest≪graph (carried graph) — Neon L1 closure.
+    Compose hollow stays classic∨cap separately.
+    """
+    bn = str(bottleneck or "")
+    if bn == "graph_to_nest" or int(n_void_nest) <= 0:
+        return True
+    if bn != "props_empty":
+        return False
+    if void_cap is not None and int(void_cap) > 0:
+        return void_graph_to_nest_hollow(
+            n_void_graph=n_void_graph,
+            n_void_nest=n_void_nest,
+            void_cap=void_cap,
+            graph_min=0,
+        )
+    # No capacity estimate: keep classic nest≪graph as the drought signal.
+    return void_graph_to_nest_hollow(
+        n_void_graph=n_void_graph,
+        n_void_nest=n_void_nest,
+        void_cap=None,
+        graph_min=20,
+    )
+
+
 def classify_void_funnel(
     *,
     n_void_props: int,
@@ -750,8 +821,14 @@ def classify_void_funnel(
     densify_f: int,
     pin_added: int,
     pin_cands: int,
+    void_cap: int | None = None,
 ) -> dict:
-    """R0: name ONE bottleneck stage from void funnel ratios."""
+    """R0: name ONE bottleneck stage from void funnel ratios.
+
+    Letter L1: fresh void props = 0 → ``props_empty`` first (even if densify
+    fired / nest > 0 from carry). ``graph_to_nest`` only vs void capacity when
+    ``void_cap`` is set; else classic nest/graph ratio.
+    """
     stages = {
         "props": int(n_void_props),
         "graph": int(n_void_graph),
@@ -759,16 +836,20 @@ def classify_void_funnel(
         "refine": int(n_void_refine),
         "densify": int(densify_a),
         "pin": int(pin_added),
+        "cap": int(void_cap) if void_cap is not None else -1,
     }
     bottleneck = "ok"
-    # V1: props sterile with hollow graph → props_empty even if densify fired.
-    if int(n_void_props) <= 0 and int(n_void_nest) <= 0 and int(n_void_graph) > 0:
-        bottleneck = "props_empty"
-    elif n_void_props <= 0 and densify_f <= 0:
+    # L1: sterile void emit wins over densify/carry nest counts.
+    if int(n_void_props) <= 0:
         bottleneck = "props_empty"
     elif n_void_props > 0 and n_void_graph <= max(1, int(0.15 * n_void_props)):
         bottleneck = "props_to_graph"
-    elif n_void_graph > 0 and n_void_nest <= max(0, int(0.25 * n_void_graph)):
+    elif void_graph_to_nest_hollow(
+        n_void_graph=n_void_graph,
+        n_void_nest=n_void_nest,
+        void_cap=void_cap,
+        graph_min=0,
+    ):
         bottleneck = "graph_to_nest"
     elif n_void_nest > 0 and n_void_refine < n_void_nest:
         bottleneck = "nest_to_refine"
@@ -783,6 +864,7 @@ def classify_void_funnel(
         "bottleneck": bottleneck,
         "densify_fired": int(densify_f),
         "pin_cands": int(pin_cands),
+        "void_cap": int(void_cap) if void_cap is not None else -1,
     }
 
 
@@ -934,6 +1016,13 @@ def assemble_void_leak(p: VoidLeakPayload) -> tuple[str, dict]:
     skip_snip = p.skip_snip
     line = format_void_leak_line(p)
     leak = build_void_leak_dict(p)
+    void_cap_raw = propose_stats.get("void_cap")
+    void_cap_n: int | None = None
+    if void_cap_raw is not None:
+        try:
+            void_cap_n = int(void_cap_raw)
+        except (TypeError, ValueError):
+            void_cap_n = None
     funnel = classify_void_funnel(
         n_void_props=n_void_props,
         n_void_graph=n_void_graph,
@@ -943,6 +1032,7 @@ def assemble_void_leak(p: VoidLeakPayload) -> tuple[str, dict]:
         densify_f=densify_f,
         pin_added=int(pin_stats.get("pin_added", 0)),
         pin_cands=int(pin_stats.get("pin_candidates", 0)),
+        void_cap=void_cap_n,
     )
     corners = classify_board_edge_corners(
         emitted_bp=emitted_bp,
@@ -1774,6 +1864,14 @@ def merge_phase_gate_telem(
             int(leak.get("local_se2_moved", 0) or 0),
             int(se2.get("moved", 0) or 0),
         )
+        leak["pole_distance_delta"] = float(
+            se2.get("pole_distance_delta", leak.get("pole_distance_delta", 0.0))
+            or 0.0
+        )
+        leak["hole_open_away"] = max(
+            int(leak.get("hole_open_away", 0) or 0),
+            int(se2.get("hole_open_away", 0) or 0),
+        )
         leak["se2_final_overlap_fail"] = max(
             int(leak.get("se2_final_overlap_fail", 0) or 0),
             int(se2.get("se2_final_overlap_fail", 0) or 0),
@@ -1786,6 +1884,14 @@ def merge_phase_gate_telem(
             int(leak.get("scene_vs_penetrating_mismatch", 0) or 0),
             int(se2.get("scene_vs_penetrating_mismatch", 0) or 0),
         )
+    leak["arch_pref_n"] = max(
+        int(leak.get("arch_pref_n", 0) or 0),
+        int(propose_stats.get("arch_pref_n", 0) or 0),
+    )
+    leak["niche_feed_placed"] = max(
+        int(leak.get("niche_feed_placed", 0) or 0),
+        int(propose_stats.get("niche_feed_placed", 0) or 0),
+    )
     densify = propose_stats.get("densify_stats") or {}
     if isinstance(densify, dict):
         leak["part_hole_raw_n"] = max(
@@ -2671,6 +2777,7 @@ def build_run_diagnostics(
         "cov_delta": float(area_coverage - area_coverage_seed),
         "cov_iters_gain": int(cov_iters_gain),
         "bottleneck": str(funnel.get("bottleneck", "-")),
+        "void_cap": int(funnel.get("void_cap", stages.get("cap", -1)) or -1),
         "nest_graph_ratio": _ratio(n_nest, n_graph),
         "refine_nest_ratio": _ratio(n_refine, n_nest),
         "void_props": n_props,

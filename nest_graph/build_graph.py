@@ -115,7 +115,7 @@ from .propose.telem import (
     maybe_restore_best_pack,
 )
 from nest_graph.free_kind_util import free_kind_token, is_large_void
-from nest_graph.graph import BoardSnapshot, FreeKind, region_to_zone
+from nest_graph.graph import BoardSnapshot, FreeKind, niche_amaf_key, region_to_zone
 from nest_graph.place_zone_util import is_void_seek, place_zone_token
 from nest_graph.pack.browse import (
     hold_browse_tip,
@@ -1346,7 +1346,16 @@ def run_build_graph(
                 is_large_void(parent_snap)
                 or int(mcts_runner.niche_archive.size) > 0
             )
-        arch_rows = mcts_runner.niche_archive.active_by_group(ngroups)
+        # L4: prefer_key from current AMAF via find (best_void_nest>0) at Q137 merge.
+        _prefer_key = (
+            niche_amaf_key(mcts_action) if mcts_action is not None else None
+        )
+        arch_rows = mcts_runner.niche_archive.active_by_group(
+            ngroups, prefer_key=_prefer_key,
+        )
+        propose_stats["arch_pref_n"] = int(
+            getattr(mcts_runner.niche_archive, "last_arch_pref_n", 0) or 0
+        )
         merged_elite = void_elite_by_group
         if arch_rows and void_seek_mix:
             merged_elite = merge_void_elite_with_archive(
@@ -1365,6 +1374,7 @@ def run_build_graph(
                     arr = np.asarray(row, dtype=np.float64).reshape(3)
                     _archive_feed_keys.add(transform_row_key(arr))
             mcts_runner.niche_archive.last_feed_keys = set(_archive_feed_keys)
+            propose_stats["niche_feed_placed"] = int(len(_archive_feed_keys))
         elite_n = void_elite_count(merged_elite)
         propose_stats["void_elite_seeded"] = elite_n
         arch_elite_n = sum(len(v) for v in (arch_rows or {}).values())

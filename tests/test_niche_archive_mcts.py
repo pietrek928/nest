@@ -69,6 +69,25 @@ def test_macro_niche_archive_ring_and_negative_meta_only():
     assert 0 in by_g and len(by_g[0]) >= 1
 
 
+def test_macro_niche_find_prefer_key():
+    """L4: find is read-only; prefer_key fills first when best_void_nest>0."""
+    arch = MacroNicheArchive()
+    key = (1, 0, -1)
+    other = (2, 0, -1)
+    arch.append_positive(key, rows=[(0, 1.0, 2.0, 0.0)], void_nest=2, score=1.0, ttl=8)
+    arch.append_positive(other, rows=[(1, 3.0, 4.0, 0.0)], void_nest=1, score=1.0, ttl=8)
+    assert arch.find(key) is not None
+    assert arch.find((9, 9, 9)) is None
+    by = arch.active_by_group(2, prefer_key=key)
+    assert int(arch.last_arch_pref_n) >= 1
+    assert 0 in by
+    # void_nest=0 bucket is not prefer-eligible
+    arch2 = MacroNicheArchive()
+    arch2.append_positive(key, rows=[(0, 1.0, 2.0, 0.0)], void_nest=0, score=1.0, ttl=8)
+    arch2.active_by_group(2, prefer_key=key)
+    assert int(arch2.last_arch_pref_n) == 0
+
+
 def test_merge_void_elite_60_40():
     cur = {0: [np.array([0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0])]}
     arch = {0: [np.array([2.0, 0.0, 0.0]), np.array([3.0, 0.0, 0.0])]}

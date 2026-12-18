@@ -23,6 +23,7 @@ from nest_graph.propose.telem import (
     gather_void_leak_inputs,
     merge_phase_gate_telem,
     void_elite_count,
+    void_funnel_credit_hollow,
 )
 from nest_graph.free_kind_util import free_kind_token, is_large_void
 from nest_graph.propose.void_selection import (
@@ -143,9 +144,20 @@ def run_void_leak_and_niche_credit(
     corners = leak_dict["corners"]
     inward = leak_dict.get("inward") or {}
     propose_stats["r0_bottleneck"] = funnel["bottleneck"]
-    # P0: path_probe_budget hollow thrift reads this next iter.
+    _funnel_stages = funnel.get("funnel_stages") or {}
+    _cap_raw = int(_funnel_stages.get("cap", -1) or -1)
+    _void_cap = _cap_raw if _cap_raw >= 0 else None
+    _credit_hollow = void_funnel_credit_hollow(
+        bottleneck=str(funnel.get("bottleneck") or ""),
+        n_void_graph=int(_funnel_stages.get("graph", n_void_graph) or 0),
+        n_void_nest=int(n_void_nest),
+        void_cap=_void_cap,
+    )
+    # Neon L1: last_graph_to_nest only when fresh void props > 0 (never props_empty).
+    _n_void_props = int(_funnel_stages.get("props", 0) or 0)
     mcts_telem["last_graph_to_nest"] = int(
-        str(funnel.get("bottleneck") or "") == "graph_to_nest"
+        _n_void_props > 0
+        and str(funnel.get("bottleneck") or "") == "graph_to_nest"
     )
     # Hollow basin flag for next-iter telem (not bn==graph_to_nest alone).
     mcts_telem["last_graph_to_nest_hollow"] = int(
@@ -194,10 +206,7 @@ def run_void_leak_and_niche_credit(
         write_telem(format_dg_expand_funnel(leak_dict))
     bottleneck = str(funnel.get("bottleneck") or "")
     large_void = is_large_void(free_info)
-    hollow = bool(
-        large_void
-        and (bottleneck == "graph_to_nest" or int(n_void_nest) <= 0)
-    )
+    hollow = bool(large_void and _credit_hollow)
     propose_stats["hollow_miss"] = hollow
     amaf_key = niche_amaf_key(mcts_action)
     # H0: correlate niche AMAF tuple with 3a/3b outcomes in void_leak.
@@ -262,6 +271,7 @@ def run_void_leak_and_niche_credit(
         max_seed=int(getattr(cfg_propose, "max_proposals", 64) or 64),
         amaf_key=amaf_key,
         proposer_keys=proposer_keys,
+        void_cap=_void_cap,
     )
     propose_stats.update(niche_telem)
     if isinstance(propose_stats.get("void_leak"), dict):

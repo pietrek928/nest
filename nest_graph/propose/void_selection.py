@@ -878,6 +878,49 @@ def count_graph_in_free(
     )
 
 
+def graph_indices_in_free(
+    polys: list,
+    free_poly: BaseGeometry | None,
+    *,
+    interior_margin: float = 0.0,
+    predicate: FreeCentroidPredicate | None = None,
+) -> list[int]:
+    """Indices of graph polys whose parts sit in the free region."""
+    pred = predicate or FreeCentroidPredicate(free_poly, interior_margin)
+    return [
+        int(i)
+        for i, p in enumerate(polys)
+        if pred.covers_part(p, index=int(i))
+    ]
+
+
+def greedy_void_capacity(
+    graph,
+    void_indices: Sequence[int],
+    *,
+    scores: Sequence[float] | None = None,
+) -> int:
+    """Greedy MIS size over void-indexed verts (Letter L1 void_cap).
+
+    Reuses ``colonize_pin_clear`` / ``_collision_neighbor_sets`` — one pin SoT.
+    """
+    idxs = [int(i) for i in void_indices]
+    if graph is None or not idxs:
+        return 0
+    collisions = getattr(graph, "collisions", None)
+    if collisions is None:
+        return len(idxs)
+    if scores is not None and len(scores) > 0:
+        idxs.sort(
+            key=lambda i: (
+                -float(scores[i]) if 0 <= i < len(scores) else 0.0
+            ),
+        )
+    coll_sets = _collision_neighbor_sets(collisions)
+    _cur, _cur_set, add, _blk = colonize_pin_clear(idxs, coll_sets, [], set())
+    return int(add)
+
+
 def count_props_in_free(
     proposed_by_group: Sequence[np.ndarray] | None,
     free_poly: BaseGeometry | None,

@@ -7,6 +7,7 @@ import numpy as np
 
 from nest_graph.free_kind_util import is_large_void
 from nest_graph.graph import MacroRegion, Se2, niche_amaf_key
+from nest_graph.propose.telem import void_funnel_credit_hollow
 from nest_graph.propose.void_selection import centroid_in_free, transform_row_key
 from nest_graph.utils import relative_transform, transform_row_key
 
@@ -280,6 +281,7 @@ def credit_void_niche_from_iter(
     amaf_key: tuple[int, int, int] | None = None,
     proposer_keys: dict | None = None,
     action: Any | None = None,
+    void_cap: int | None = None,
 ) -> dict[str, int]:
     """One niche write per iter (Q140/Q142): current AMAF key, one ``append_positive``.
 
@@ -293,7 +295,12 @@ def credit_void_niche_from_iter(
     if niche_archive is None or not large_void:
         return telem
     key = amaf_key if amaf_key is not None else niche_amaf_key(action)
-    hollow = bool(bottleneck == "graph_to_nest" or int(n_void_nest) <= 0)
+    hollow = void_funnel_credit_hollow(
+        bottleneck=str(bottleneck or ""),
+        n_void_graph=int(n_void_graph),
+        n_void_nest=int(n_void_nest),
+        void_cap=void_cap,
+    )
     telem["hollow_miss"] = int(hollow)
     tagged, nest_free = _niche_rows_from_indices(
         selected,
@@ -325,10 +332,13 @@ def credit_void_niche_from_iter(
             del _tagged_g
             pos_rows = ghosts
         if pos_rows:
+            # L4: free ghosts still get void_nest≥1 so prefer_key/find can
+            # match (best_void_nest>0); tagged keeps real nest count.
+            vn = int(n_void_nest) if tagged else max(int(n_void_nest), 1)
             niche_archive.append_positive(
                 key,
                 rows=pos_rows,
-                void_nest=0 if not tagged else int(n_void_nest),
+                void_nest=vn,
                 score=float(outline_cov),
                 ttl=max(int(ttl), 1),
             )

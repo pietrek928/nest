@@ -399,6 +399,11 @@ def floor_void_seek_budgets(cfg: "ProposeConfig") -> "ProposeConfig":
     })
 
 
+def resolve_raycast_num_rays(cfg: "ProposeConfig") -> int:
+    """One ray-count resolver after profile / lean / pool_scales (L2)."""
+    return max(4, int(getattr(cfg, "raycast_num_rays", 12) or 12))
+
+
 class ProposeConfig(BaseModel):
     """Perimeter walk + erosion + raycast + voronoi; ranked to max_proposals. See docs/first_pass_tuning.md."""
     max_proposals: int = 512

@@ -270,10 +270,35 @@ void bind_graph_decision(nb::module_ &m) {
             &MacroNicheArchive::any_void_miss_rate_high,
             nb::arg("threshold") = 0.8f)
         .def(
+            "find",
+            [](const MacroNicheArchive &arch, NicheKey key) -> nb::object {
+                const MacroNicheBucket *b = arch.find(key);
+                if (b == nullptr) {
+                    return nb::none();
+                }
+                nb::dict d;
+                d["hits"] = b->hits;
+                d["misses"] = b->misses;
+                d["best_void_nest"] = b->best_void_nest;
+                d["ttl_remaining"] = b->ttl_remaining;
+                return d;
+            },
+            nb::arg("key"))
+        .def(
             "active_by_group",
-            [](const MacroNicheArchive &arch, int32_t ngroups) -> nb::dict {
+            [](MacroNicheArchive &arch,
+               int32_t ngroups,
+               nb::object prefer_key) -> nb::dict {
+                int32_t pref_n = 0;
+                const NicheKey *pk = nullptr;
+                NicheKey key_storage;
+                if (!prefer_key.is_none()) {
+                    key_storage = nb::cast<NicheKey>(prefer_key);
+                    pk = &key_storage;
+                }
                 nb::dict out;
-                const auto raw = arch.active_by_group(ngroups);
+                const auto raw = arch.active_by_group(ngroups, pk, &pref_n);
+                arch.last_arch_pref_n = pref_n;
                 for (const auto &kv : raw) {
                     nb::list rows;
                     for (const auto &arr : kv.second) {
@@ -283,11 +308,13 @@ void bind_graph_decision(nb::module_ &m) {
                 }
                 return out;
             },
-            nb::arg("ngroups"))
+            nb::arg("ngroups"),
+            nb::arg("prefer_key") = nb::none())
         .def("age", &MacroNicheArchive::age, nb::arg("step") = 1)
         .def("note_place_outcome", &MacroNicheArchive::note_place_outcome, nb::arg("placed"))
         .def_rw("place_fail_streak", &MacroNicheArchive::place_fail_streak)
         .def_rw("max_rows_per_episode", &MacroNicheArchive::max_rows_per_episode)
+        .def_rw("last_arch_pref_n", &MacroNicheArchive::last_arch_pref_n)
         .def_prop_rw(
             "last_feed_keys",
             [](const MacroNicheArchive &a) {

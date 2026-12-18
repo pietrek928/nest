@@ -47,10 +47,20 @@ class MacroNicheArchive {
 public:
     int32_t place_fail_streak = 0;
     int32_t max_rows_per_episode = 64;
+    int32_t last_arch_pref_n = 0;
     std::set<std::tuple<double, double, double>> last_feed_keys;
 
     MacroNicheBucket &get(NicheKey key) {
         return buckets_[key];
+    }
+
+    /** Read-only lookup — does not default-insert (L4 prefer_key). */
+    const MacroNicheBucket *find(const NicheKey &key) const {
+        const auto it = buckets_.find(key);
+        if (it == buckets_.end()) {
+            return nullptr;
+        }
+        return &it->second;
     }
 
     const std::map<NicheKey, MacroNicheBucket> &buckets() const {
@@ -133,12 +143,16 @@ public:
         return false;
     }
 
-    std::map<int32_t, std::vector<std::array<float, 3>>> active_by_group(int32_t ngroups) const {
+    std::map<int32_t, std::vector<std::array<float, 3>>> active_by_group(
+        int32_t ngroups,
+        const NicheKey *prefer_key = nullptr,
+        int32_t *pref_n_out = nullptr
+    ) const {
         std::map<int32_t, std::vector<std::array<float, 3>>> out;
-        for (const auto &kv : buckets_) {
-            const MacroNicheBucket &bucket = kv.second;
+        int32_t pref_n = 0;
+        auto append_bucket = [&](const MacroNicheBucket &bucket, bool count_pref) {
             if (bucket.hits <= 0 || bucket.ttl_remaining <= 0) {
-                continue;
+                return;
             }
             for (const auto &gid_rows : bucket.active_rows) {
                 const int32_t gid = gid_rows.first;
@@ -147,7 +161,29 @@ public:
                 }
                 auto &dst = out[gid];
                 dst.insert(dst.end(), gid_rows.second.begin(), gid_rows.second.end());
+                if (count_pref) {
+                    pref_n += static_cast<int32_t>(gid_rows.second.size());
+                }
             }
+        };
+        // L4: fill first from prefer_key via find when best_void_nest > 0.
+        const MacroNicheBucket *pref = nullptr;
+        if (prefer_key != nullptr) {
+            pref = find(*prefer_key);
+            if (pref != nullptr && pref->best_void_nest > 0) {
+                append_bucket(*pref, true);
+            } else {
+                pref = nullptr;
+            }
+        }
+        for (const auto &kv : buckets_) {
+            if (pref != nullptr && kv.first == *prefer_key) {
+                continue;
+            }
+            append_bucket(kv.second, false);
+        }
+        if (pref_n_out != nullptr) {
+            *pref_n_out = pref_n;
         }
         return out;
     }

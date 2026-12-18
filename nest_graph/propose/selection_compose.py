@@ -20,6 +20,7 @@ from nest_graph.graph import (
 from nest_graph.geometry import Geometry
 from nest_graph.propose.context import outline_coverage_ratio, should_use_border_focus
 from nest_graph.propose.transform_batch import allowed_for_gid, project_row_key
+from nest_graph.propose.telem import void_graph_to_nest_hollow
 from nest_graph.propose.void_selection import (
     apply_void_centroid_score_term,
     apply_void_selection_boosts,
@@ -30,6 +31,8 @@ from nest_graph.propose.void_selection import (
     count_graph_in_free,
     count_selected_in_free,
     FreeCentroidPredicate,
+    graph_indices_in_free,
+    greedy_void_capacity,
     pose_key_to_index,
     pose_key_to_verts,
     transform_row_key,
@@ -931,11 +934,29 @@ def compose_and_nest_selection(
         )
         if n_void_graph_pre > 0:
             nest_void_ratio = float(n_void_nest_pre) / float(n_void_graph_pre)
-        # Classic hollow: graph void rich, nest starved.
-        ratio_hollow = bool(
-            n_void_graph_pre > 20
-            and n_void_nest_pre <= max(1, int(0.25 * n_void_graph_pre))
+        # L1: void_cap = greedy MIS over in-void verts (shared with funnel).
+        void_idxs = graph_indices_in_free(
+            polys,
+            free_poly,
+            predicate=free_predicate.with_margin(0.0) if free_predicate else None,
         )
+        void_cap_n = greedy_void_capacity(graph, void_idxs, scores=scores)
+        # L1: funnel uses void_cap; compose hollow = classic nest/graph OR
+        # capacity-starved (nest < 0.75·cap). Cap-only was too strict when
+        # nest≈cap and disarmed post_hollow (cli_hard early med drop).
+        classic_hollow = void_graph_to_nest_hollow(
+            n_void_graph=n_void_graph_pre,
+            n_void_nest=n_void_nest_pre,
+            void_cap=None,
+            graph_min=20,
+        )
+        cap_hollow = void_graph_to_nest_hollow(
+            n_void_graph=n_void_graph_pre,
+            n_void_nest=n_void_nest_pre,
+            void_cap=void_cap_n,
+            graph_min=0,
+        )
+        ratio_hollow = bool(classic_hollow or cap_hollow)
         # M4: when stamped cohorts already have ≥2 members and the free basin
         # is fat, arm hollow even if nest_void_ratio is milder — Scene ≥2
         # locks still required downstream (not packing-clear→lock).
@@ -959,6 +980,7 @@ def compose_and_nest_selection(
             propose_stats["nest_void_ratio"] = float(nest_void_ratio)
             propose_stats["graph_to_nest_hollow"] = int(graph_to_nest_hollow)
             propose_stats["graph_void_n"] = int(n_void_graph_pre)
+            propose_stats["void_cap"] = int(void_cap_n)
             if graph_to_nest_hollow and "nest_weighted_lex" not in propose_stats:
                 propose_stats["nest_weighted_lex"] = 0
         if pk_merged:

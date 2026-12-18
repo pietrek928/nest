@@ -55,7 +55,9 @@ polish_se2_part(
     }
 
     const bool pole_mode = (mode == "pole");
-    if (pole_mode && pole == nullptr) {
+    // L3: hole-open arm — accept only strict increase of centroid→pole distance.
+    const bool pole_away_mode = (mode == "pole_away");
+    if ((pole_mode || pole_away_mode) && pole == nullptr) {
         return std::nullopt;
     }
 
@@ -75,7 +77,7 @@ polish_se2_part(
     const VecType start_c = plane_centroid(
         pose_rotated.translate(VecType({pose_x, pose_y})));
     Scalar best_pole_dist = std::numeric_limits<Scalar>::infinity();
-    if (pole_mode) {
+    if (pole_mode || pole_away_mode) {
         const Scalar dx0 = start_c[0] - (*pole)[0];
         const Scalar dy0 = start_c[1] - (*pole)[1];
         best_pole_dist = static_cast<Scalar>(
@@ -102,13 +104,17 @@ polish_se2_part(
         if (!pose_ok(placed)) {
             return false;
         }
-        if (pole_mode) {
+        if (pole_mode || pole_away_mode) {
             const VecType pc = plane_centroid(placed);
             const Scalar dx = pc[0] - (*pole)[0];
             const Scalar dy = pc[1] - (*pole)[1];
             const Scalar d = static_cast<Scalar>(
                 std::sqrt(static_cast<double>(dx * dx + dy * dy)));
-            if (d + kImproveEps >= best_pole_dist) {
+            if (pole_mode) {
+                if (d + kImproveEps >= best_pole_dist) {
+                    return false;
+                }
+            } else if (d <= best_pole_dist + kImproveEps) {
                 return false;
             }
             best_pole_dist = d;
